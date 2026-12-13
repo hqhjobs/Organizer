@@ -892,45 +892,41 @@ class MainWindow(QMainWindow):
     # SAVE & SCHEDULE
     # ========================================================
 
+
     def save_and_schedule(self):
 
-        title = (
-            self.title_edit.text().strip()
-        )
+        title = self.title_edit.text().strip()
+        content = self.content_edit.toPlainText()
+        folder_id = self.folder_combo.currentData()
 
-        content = (
-            self.content_edit.toPlainText()
-        )
-
-        folder_id = (
-            self.folder_combo.currentData()
-        )
-
-        # Always use the date currently selected
-        # on the calendar as the scheduling base.
-        source_date = (
-            self.calendar.selectedDate().toPython()
-        )
-
-        self.current_note_date = (
-            source_date
-        )
+        source_date = self.calendar.selectedDate().toPython()
 
         # ----------------------------------------------------
-        # SAVE ORIGINAL
-        #
-        # CHANGED:
-        # The original note now gets the selected
-        # calendar date instead of None.
+        # IDENTIFY ORIGINAL NOTE
         # ----------------------------------------------------
 
-        source_date_string = (
-            source_date.isoformat()
-        )
+        root_note_id = self.current_note_id
 
-        if self.current_note_id is None:
+        if root_note_id is not None:
 
-            self.current_note_id = db.create_note(
+            current_note = db.get_note(self.current_note_id)
+
+            if current_note is not None:
+
+                # If this is a scheduled copy,
+                # identify its original note.
+                if current_note["source_note_id"] is not None:
+                    root_note_id = current_note["source_note_id"]
+
+        # ----------------------------------------------------
+        # SAVE ORIGINAL NOTE
+        # ----------------------------------------------------
+
+        if root_note_id is None:
+
+            source_date_string = source_date.isoformat()
+
+            root_note_id = db.create_note(
                 title=title,
                 content=content,
                 folder_id=folder_id,
@@ -940,94 +936,99 @@ class MainWindow(QMainWindow):
         else:
 
             db.update_note(
-                note_id=self.current_note_id,
+                note_id=root_note_id,
                 title=title,
                 content=content,
                 folder_id=folder_id
             )
 
-            db.add_note_date(
-                self.current_note_id,
-                source_date_string
+        # ----------------------------------------------------
+        # UPDATE EXISTING SCHEDULED COPIES
+        # ----------------------------------------------------
+
+        all_notes = db.all_notes()
+
+        existing_copies = [
+            note for note in all_notes
+            if note["source_note_id"] == root_note_id
+        ]
+
+        for note in existing_copies:
+
+            db.update_note(
+                note_id=note["id"],
+                title=title,
+                content=content,
+                folder_id=folder_id
             )
 
         # ----------------------------------------------------
-        # CREATE SCHEDULED COPIES
+        # CREATE MISSING SCHEDULED COPIES
+        # Only when editing the original note.
         # ----------------------------------------------------
-
-        intervals = [
-            1,
-            7,
-            14,
-            30
-        ]
 
         created_count = 0
 
-        for days in intervals:
+        if self.current_note_id is None or (
+            current_note["source_note_id"] is None
+            if current_note is not None
+            else True
+        ):
 
-            target_date = (
-                source_date
-                + timedelta(days=days)
-            )
+            intervals = [1, 7, 14, 30]
 
-            target_date_string = (
-                target_date.isoformat()
-            )
+            for days in intervals:
 
-            # Look for an existing copy created
-            # from this exact source note.
-            existing_notes = (
-                db.notes_for_date(
-                    target_date_string
-                )
-            )
-
-            already_exists = False
-
-            for note in existing_notes:
-
-                if (
-                    note["source_note_id"]
-                    == self.current_note_id
-                ):
-
-                    already_exists = True
-
-                    break
-
-            if not already_exists:
-
-                db.copy_note(
-                    source_note_id=self.current_note_id,
-                    target_date=target_date_string
+                target_date = (
+                    source_date + timedelta(days=days)
                 )
 
-                created_count += 1
+                target_date_string = target_date.isoformat()
+
+                already_exists = False
+
+                for note in existing_copies:
+
+                    note_dates = db.dates_for_note(note["id"])
+
+                    if target_date_string in note_dates:
+                        already_exists = True
+                        break
+
+                if not already_exists:
+
+                    db.copy_note(
+                        source_note_id=root_note_id,
+                        target_date=target_date_string
+                    )
+
+                    created_count += 1
+
+        # ----------------------------------------------------
+        # UPDATE CURRENT NOTE ID
+        # ----------------------------------------------------
+
+        self.current_note_id = root_note_id
 
         self.refresh_all()
 
+        self.load_folders()
+
         # ----------------------------------------------------
-        # NEW NOTE POPUP
+        # SUCCESS MESSAGE
         # ----------------------------------------------------
 
-        answer = QMessageBox.question(
+        QMessageBox.information(
             self,
             "Save & Schedule",
             (
-                "Note saved and scheduled.\n\n"
-                f"{created_count} scheduled "
-                f"copy/copies created.\n\n"
-                "Would you like to create a new note?"
-            ),
-            QMessageBox.Yes
-            | QMessageBox.No,
-            QMessageBox.Yes
+                "Note and scheduled copies updated successfully.\n\n"
+                f"{len(existing_copies)} existing scheduled "
+                "copies updated.\n"
+                f"{created_count} new scheduled copies created."
+            )
         )
 
-        if answer == QMessageBox.Yes:
-
-            self.new_note()
 
     # ========================================================
     # LOAD NOTE
